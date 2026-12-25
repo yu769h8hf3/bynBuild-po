@@ -25,17 +25,6 @@ class _PreviewScreenState extends State<PreviewScreen> {
     setState(() => _saving = true);
 
     try {
-      final hasPerm = await Gal.hasPermission(toAlbum: true);
-      if (!hasPerm) {
-        final granted = await Gal.requestPermission(toAlbum: true);
-        if (!granted) {
-          if (!mounted) return;
-          _showMessage('يرجى السماح بصلاحية حفظ الصور في المعرض', isError: true);
-          setState(() => _saving = false);
-          return;
-        }
-      }
-
       await Gal.putImageBytes(
         widget.imageBytes,
         album: 'SnapCam',
@@ -49,6 +38,30 @@ class _PreviewScreenState extends State<PreviewScreen> {
       });
       _showMessage('تم حفظ الصورة في المعرض ✅');
     } on GalException catch (e) {
+      if (e.type == GalExceptionType.permissionDenied) {
+        final granted = await Gal.requestPermission(toAlbum: true);
+        if (granted) {
+          try {
+            await Gal.putImageBytes(
+              widget.imageBytes,
+              album: 'SnapCam',
+              name: 'snap_${DateTime.now().millisecondsSinceEpoch}',
+            );
+            if (!mounted) return;
+            setState(() {
+              _saving = false;
+              _saved = true;
+            });
+            _showMessage('تم حفظ الصورة في المعرض ✅');
+            return;
+          } catch (_) {}
+        }
+        if (!mounted) return;
+        setState(() => _saving = false);
+        _showMessage('يرجى السماح بصلاحية حفظ الصور من إعدادات التطبيق', isError: true);
+        return;
+      }
+
       if (!mounted) return;
       setState(() => _saving = false);
       _showMessage('تعذر الحفظ: ${e.type.message}', isError: true);

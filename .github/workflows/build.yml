@@ -5,6 +5,9 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -39,28 +42,43 @@ jobs:
           with open(manifest_path, "r", encoding="utf-8") as f:
               content = f.read()
 
-          permissions = [
-              '<uses-permission android:name="android.permission.CAMERA" />',
-              '<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />',
-              '<uses-feature android:name="android.hardware.camera" android:required="false" />',
-              '<uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />',
+          entries = [
+              ("android.permission.CAMERA",
+               '<uses-permission android:name="android.permission.CAMERA" />'),
+              ("android.permission.INTERNET",
+               '<uses-permission android:name="android.permission.INTERNET" />'),
+              ("android.permission.WRITE_EXTERNAL_STORAGE",
+               '<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />'),
+              ("android.permission.READ_EXTERNAL_STORAGE",
+               '<uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />'),
+              ("android.permission.READ_MEDIA_IMAGES",
+               '<uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />'),
+              ("android.hardware.camera",
+               '<uses-feature android:name="android.hardware.camera" android:required="false" />'),
+              ("android.hardware.camera.autofocus",
+               '<uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />'),
           ]
-          missing = [p for p in permissions if p.split('android:name="')[1].split('"')[0] not in content]
-          if missing:
-              block = "\n    ".join(missing) + "\n"
-              content = content.replace("<application", block + "    <application", 1)
 
-          if 'requestLegacyExternalStorage' not in content:
-              content = content.replace(
-                  "<application",
-                  '<application\n        android:requestLegacyExternalStorage="true"',
-                  1,
+          to_add = [tag for key, tag in entries if f'android:name="{key}"' not in content]
+          if to_add:
+              block = "\n    ".join(to_add) + "\n\n    "
+              content = re.sub(r'(<application\b)', block + r'\1', content, count=1)
+
+          if 'android:requestLegacyExternalStorage' not in content:
+              content = re.sub(
+                  r'(<application\b)',
+                  r'\1\n        android:requestLegacyExternalStorage="true"',
+                  content,
+                  count=1,
               )
 
           content = re.sub(r'android:label="[^"]*"', 'android:label="سناب كام"', content, count=1)
 
           with open(manifest_path, "w", encoding="utf-8") as f:
               f.write(content)
+
+          print("=== Final AndroidManifest.xml ===")
+          print(content)
 
           for path in ["android/app/build.gradle.kts", "android/app/build.gradle"]:
               if os.path.exists(path):
