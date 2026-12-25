@@ -848,7 +848,7 @@ class _CameraScreenState extends State<CameraScreen>
       scrollDirection: Axis.horizontal,
       padding: const EdgeInsets.symmetric(horizontal: 20),
       itemCount: faceFilterPresets.length,
-      separatorBuilder: (_, __) => const SizedBox(width: 14),
+      separatorBuilder: (_, _) => const SizedBox(width: 14),
       itemBuilder: (context, index) {
         final preset = faceFilterPresets[index];
         final selected = index == _selectedFaceFilterIndex;
@@ -901,7 +901,7 @@ class _CameraScreenState extends State<CameraScreen>
       scrollDirection: Axis.horizontal,
       padding: const EdgeInsets.symmetric(horizontal: 20),
       itemCount: colorFilterPresets.length,
-      separatorBuilder: (_, __) => const SizedBox(width: 14),
+      separatorBuilder: (_, _) => const SizedBox(width: 14),
       itemBuilder: (context, index) {
         final preset = colorFilterPresets[index];
         final selected = index == _selectedColorFilterIndex;
