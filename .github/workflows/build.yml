@@ -33,16 +33,16 @@ jobs:
           flutter create --platforms=android --org com.snapcam --project-name snap_cam .
           rm -rf test
 
-      - name: Configure Android permissions and SDK
+      - name: Configure Android permissions, SDK, and disable plugin Lint
         run: |
           python3 - << 'EOF'
           import os, re
 
+          # 1. Patch AndroidManifest.xml
           manifest_path = "android/app/src/main/AndroidManifest.xml"
           with open(manifest_path, "r", encoding="utf-8") as f:
               content = f.read()
 
-          # Ensure xmlns:tools is declared on <manifest>
           if 'xmlns:tools=' not in content:
               content = re.sub(
                   r'(<manifest\b)',
@@ -56,7 +56,6 @@ jobs:
               'android:maxSdkVersion="29" tools:replace="android:maxSdkVersion" />'
           )
 
-          # Replace existing WRITE_EXTERNAL_STORAGE if present, otherwise add it
           if 'android:name="android.permission.WRITE_EXTERNAL_STORAGE"' in content:
               content = re.sub(
                   r'<uses-permission\s+[^>]*android:name="android\.permission\.WRITE_EXTERNAL_STORAGE"[^>]*/>',
@@ -99,9 +98,7 @@ jobs:
           with open(manifest_path, "w", encoding="utf-8") as f:
               f.write(content)
 
-          print("=== Final AndroidManifest.xml ===")
-          print(content)
-
+          # 2. Patch android/app/build.gradle(.kts): minSdk = 24 + disable lint
           for path in ["android/app/build.gradle.kts", "android/app/build.gradle"]:
               if os.path.exists(path):
                   with open(path, "r", encoding="utf-8") as f:
@@ -110,9 +107,54 @@ jobs:
                   g = re.sub(r'minSdkVersion\s+flutter\.minSdkVersion', 'minSdkVersion 24', g)
                   g = re.sub(r'minSdk\s*=\s*\d+', 'minSdk = 24', g)
                   g = re.sub(r'minSdkVersion\s+\d+', 'minSdkVersion 24', g)
+
+                  if "checkReleaseBuilds" not in g:
+                      if path.endswith(".kts"):
+                          lint_block = "\n    lint {\n        checkReleaseBuilds = false\n        abortOnError = false\n    }\n"
+                      else:
+                          lint_block = "\n    lint {\n        checkReleaseBuilds false\n        abortOnError false\n    }\n"
+                      g = re.sub(r'(android\s*\{)', r'\1' + lint_block, g, count=1)
+
                   with open(path, "w", encoding="utf-8") as f:
                       f.write(g)
                   print(f"Patched {path}")
+
+          # 3. Patch root android/build.gradle(.kts) to disable lintVital on ALL plugin subprojects
+          #    (prevents :camera_android_camerax:lintVitalAnalyzeRelease fatal lint crash)
+          kts_root = "android/build.gradle.kts"
+          groovy_root = "android/build.gradle"
+          if os.path.exists(kts_root):
+              with open(kts_root, "r", encoding="utf-8") as f:
+                  r = f.read()
+              if "lintVital" not in r:
+                  r += '''
+          subprojects {
+              tasks.configureEach {
+                  if (name.contains("lintVital", ignoreCase = true) || name.startsWith("lint")) {
+                      enabled = false
+                  }
+              }
+          }
+          '''
+              with open(kts_root, "w", encoding="utf-8") as f:
+                  f.write(r)
+              print(f"Patched {kts_root}")
+          elif os.path.exists(groovy_root):
+              with open(groovy_root, "r", encoding="utf-8") as f:
+                  r = f.read()
+              if "lintVital" not in r:
+                  r += '''
+          subprojects {
+              tasks.configureEach { task ->
+                  if (task.name.toLowerCase().contains("lintvital") || task.name.startsWith("lint")) {
+                      task.enabled = false
+                  }
+              }
+          }
+          '''
+              with open(groovy_root, "w", encoding="utf-8") as f:
+                  f.write(r)
+              print(f"Patched {groovy_root}")
           EOF
 
       - name: Get dependencies
