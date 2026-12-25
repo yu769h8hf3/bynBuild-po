@@ -26,11 +26,12 @@ class _CameraScreenState extends State<CameraScreen>
   bool _isCapturing = false;
   bool _showShutterFlash = false;
   String? _errorMessage;
+  String? _streamWarning;
 
   FlashMode _flashMode = FlashMode.off;
 
   // Filters
-  int _selectedFaceFilterIndex = 1; // Default to a fun filter
+  int _selectedFaceFilterIndex = 1; // Default to dog AR filter
   int _selectedColorFilterIndex = 0;
   bool _showColorTab = false;
 
@@ -51,7 +52,7 @@ class _CameraScreenState extends State<CameraScreen>
         performanceMode: FaceDetectorMode.fast,
         enableLandmarks: true,
         enableTracking: true,
-        minFaceSize: 0.15,
+        minFaceSize: 0.12,
       ),
     );
     _captureFaceDetector = FaceDetector(
@@ -92,6 +93,7 @@ class _CameraScreenState extends State<CameraScreen>
     setState(() {
       _isInitializing = true;
       _errorMessage = null;
+      _streamWarning = null;
     });
 
     try {
@@ -142,12 +144,13 @@ class _CameraScreenState extends State<CameraScreen>
     setState(() {
       _isInitializing = true;
       _errorMessage = null;
+      _streamWarning = null;
       _faces = [];
     });
 
     final controller = CameraController(
       description,
-      ResolutionPreset.high,
+      ResolutionPreset.medium,
       enableAudio: false,
       imageFormatGroup: Platform.isAndroid
           ? ImageFormatGroup.nv21
@@ -189,7 +192,11 @@ class _CameraScreenState extends State<CameraScreen>
       }
       await controller.startImageStream(_processCameraImage);
     } catch (_) {
-      // Some devices don't support NV21 streaming smoothly; preview still works.
+      if (mounted) {
+        setState(() {
+          _streamWarning = 'تعذر تشغيل بث تتبع الوجه على هذا الجهاز';
+        });
+      }
     }
   }
 
@@ -230,16 +237,105 @@ class _CameraScreenState extends State<CameraScreen>
       if (!mounted) return;
 
       setState(() {
+        _streamWarning = null;
         _faces = faces;
         _imageSize = Size(image.width.toDouble(), image.height.toDouble());
         _imageRotation = inputImage.metadata?.rotation ??
             InputImageRotation.rotation0deg;
       });
-    } catch (_) {
-      // Ignore transient frame decode issues
+    } catch (e) {
+      if (mounted && _streamWarning == null) {
+        setState(() {
+          _streamWarning = 'خطأ في تتبع الوجه';
+        });
+      }
     } finally {
       _isProcessingFrame = false;
     }
+  }
+
+  /// Converts Android CameraImage (both 1-plane NV21 and 3-plane YUV_420_888
+  /// returned by camera_android_camerax) to an NV21 byte buffer for ML Kit.
+  Uint8List _convertToNv21(CameraImage image) {
+    final int width = image.width;
+    final int height = image.height;
+
+    if (image.planes.length == 1) {
+      final plane = image.planes[0];
+      if (plane.bytesPerRow == width) {
+        return plane.bytes;
+      }
+      // Strip row padding if any
+      final nv21 = Uint8List(width * height + (width * height ~/ 2));
+      int dstIndex = 0;
+      for (int row = 0; row < height; row++) {
+        final srcStart = row * plane.bytesPerRow;
+        if (srcStart + width <= plane.bytes.length) {
+          nv21.setRange(dstIndex, dstIndex + width, plane.bytes, srcStart);
+        }
+        dstIndex += width;
+      }
+      final uvStart = height * plane.bytesPerRow;
+      final uvRows = height ~/ 2;
+      for (int row = 0; row < uvRows; row++) {
+        final srcStart = uvStart + row * plane.bytesPerRow;
+        if (srcStart + width <= plane.bytes.length) {
+          nv21.setRange(dstIndex, dstIndex + width, plane.bytes, srcStart);
+        }
+        dstIndex += width;
+      }
+      return nv21;
+    }
+
+    // 3-plane YUV_420_888 -> NV21 (Y plane followed by interleaved V, U)
+    final yPlane = image.planes[0];
+    final uPlane = image.planes[1];
+    final vPlane = image.planes[2];
+
+    final int ySize = width * height;
+    final int uvSize = ySize ~/ 2;
+    final nv21 = Uint8List(ySize + uvSize);
+
+    // Copy Y plane
+    int dst = 0;
+    final int yRowStride = yPlane.bytesPerRow;
+    final int yPixelStride = yPlane.bytesPerPixel ?? 1;
+    final Uint8List yBytes = yPlane.bytes;
+    for (int row = 0; row < height; row++) {
+      final int rowOffset = row * yRowStride;
+      if (yPixelStride == 1 && rowOffset + width <= yBytes.length) {
+        nv21.setRange(dst, dst + width, yBytes, rowOffset);
+        dst += width;
+      } else {
+        for (int col = 0; col < width; col++) {
+          final idx = rowOffset + col * yPixelStride;
+          nv21[dst++] = idx < yBytes.length ? yBytes[idx] : 0;
+        }
+      }
+    }
+
+    // Interleave V and U planes (NV21 order is V then U)
+    final int uvHeight = height ~/ 2;
+    final int uvWidth = width ~/ 2;
+    final int uRowStride = uPlane.bytesPerRow;
+    final int vRowStride = vPlane.bytesPerRow;
+    final int uPixelStride = uPlane.bytesPerPixel ?? 1;
+    final int vPixelStride = vPlane.bytesPerPixel ?? 1;
+    final Uint8List uBytes = uPlane.bytes;
+    final Uint8List vBytes = vPlane.bytes;
+
+    for (int row = 0; row < uvHeight; row++) {
+      final int uRowOffset = row * uRowStride;
+      final int vRowOffset = row * vRowStride;
+      for (int col = 0; col < uvWidth; col++) {
+        final int vIdx = vRowOffset + col * vPixelStride;
+        final int uIdx = uRowOffset + col * uPixelStride;
+        nv21[dst++] = vIdx < vBytes.length ? vBytes[vIdx] : 128;
+        nv21[dst++] = uIdx < uBytes.length ? uBytes[uIdx] : 128;
+      }
+    }
+
+    return nv21;
   }
 
   InputImage? _inputImageFromCameraImage(
@@ -266,10 +362,21 @@ class _CameraScreenState extends State<CameraScreen>
           (sensorOrientation - rotationCompensation + 360) % 360,
         );
       }
-    } else {
-      rotation = InputImageRotationValue.fromRawValue(sensorOrientation);
+      if (rotation == null) return null;
+
+      final bytes = _convertToNv21(image);
+      return InputImage.fromBytes(
+        bytes: bytes,
+        metadata: InputImageMetadata(
+          size: Size(image.width.toDouble(), image.height.toDouble()),
+          rotation: rotation,
+          format: InputImageFormat.nv21,
+          bytesPerRow: image.width,
+        ),
+      );
     }
 
+    rotation = InputImageRotationValue.fromRawValue(sensorOrientation);
     if (rotation == null) return null;
 
     final format = InputImageFormatValue.fromRawValue(image.format.raw);
@@ -279,10 +386,9 @@ class _CameraScreenState extends State<CameraScreen>
     for (final plane in image.planes) {
       allBytes.putUint8List(plane.bytes);
     }
-    final bytes = allBytes.done().buffer.asUint8List();
 
     return InputImage.fromBytes(
-      bytes: bytes,
+      bytes: allBytes.done().buffer.asUint8List(),
       metadata: InputImageMetadata(
         size: Size(image.width.toDouble(), image.height.toDouble()),
         rotation: rotation,
@@ -310,9 +416,7 @@ class _CameraScreenState extends State<CameraScreen>
     try {
       await controller.setFlashMode(nextMode);
       setState(() => _flashMode = nextMode);
-    } catch (_) {
-      // Front camera may not support flash
-    }
+    } catch (_) {}
   }
 
   IconData get _flashIcon => switch (_flashMode) {
@@ -352,7 +456,6 @@ class _CameraScreenState extends State<CameraScreen>
       final XFile photo = await controller.takePicture();
       final Uint8List rawBytes = await photo.readAsBytes();
 
-      // Composite color filter + mirror + AR face filter onto real PNG bytes
       final Uint8List finalBytes = await _compositePhoto(
         rawBytes: rawBytes,
         mirrorFront: isFront,
@@ -436,7 +539,6 @@ class _CameraScreenState extends State<CameraScreen>
         await baseRecorder.endRecording().toImage(src.width, src.height);
     src.dispose();
 
-    // If no AR face filter selected, export directly
     if (faceFilter == FaceFilterType.none) {
       final bytes =
           await baseImage.toByteData(format: ui.ImageByteFormat.png);
@@ -508,7 +610,6 @@ class _CameraScreenState extends State<CameraScreen>
       body: Stack(
         fit: StackFit.expand,
         children: [
-          // Live camera preview + color filter + AR face overlay
           if (_isInitializing)
             const Center(
               child: Column(
@@ -617,7 +718,6 @@ class _CameraScreenState extends State<CameraScreen>
               },
             ),
 
-          // Shutter flash overlay
           if (_showShutterFlash)
             IgnorePointer(
               child: Container(color: Colors.white.withValues(alpha: 0.78)),
@@ -695,13 +795,12 @@ class _CameraScreenState extends State<CameraScreen>
             ),
           ),
 
-          // Subtle hint when AR filter is active and no face detected
+          // Face tracking status badge
           if (!_isInitializing &&
               _errorMessage == null &&
-              facePreset.type != FaceFilterType.none &&
-              _faces.isEmpty)
+              facePreset.type != FaceFilterType.none)
             Positioned(
-              top: MediaQuery.of(context).padding.top + 70,
+              top: MediaQuery.of(context).padding.top + 66,
               left: 0,
               right: 0,
               child: Center(
@@ -713,10 +812,38 @@ class _CameraScreenState extends State<CameraScreen>
                   decoration: BoxDecoration(
                     color: Colors.black54,
                     borderRadius: BorderRadius.circular(20),
+                    border: Border.all(
+                      color: _streamWarning != null
+                          ? Colors.redAccent
+                          : (_faces.isNotEmpty
+                              ? Colors.greenAccent
+                              : Colors.white24),
+                    ),
                   ),
-                  child: const Text(
-                    'وجّه الكاميرا نحو الوجه لتطبيق الفلتر',
-                    style: TextStyle(color: Colors.white70, fontSize: 12),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        width: 7,
+                        height: 7,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: _streamWarning != null
+                              ? Colors.redAccent
+                              : (_faces.isNotEmpty
+                                  ? Colors.greenAccent
+                                  : const Color(0xFFFFFC00)),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        _streamWarning ??
+                            (_faces.isNotEmpty
+                                ? 'فلتر ${facePreset.name} مفعّل'
+                                : 'وجّه الكاميرا نحو الوجه لتطبيق الفلتر'),
+                        style: const TextStyle(color: Colors.white, fontSize: 12),
+                      ),
+                    ],
                   ),
                 ),
               ),
@@ -743,7 +870,6 @@ class _CameraScreenState extends State<CameraScreen>
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    // Mode toggle pill: AR Lenses vs Color Filters
                     Container(
                       padding: const EdgeInsets.all(3),
                       decoration: BoxDecoration(
@@ -768,7 +894,6 @@ class _CameraScreenState extends State<CameraScreen>
                       ),
                     ),
                     const SizedBox(height: 14),
-                    // Horizontal filter carousel
                     SizedBox(
                       height: 82,
                       child: _showColorTab
@@ -776,7 +901,6 @@ class _CameraScreenState extends State<CameraScreen>
                           : _buildFaceCarousel(),
                     ),
                     const SizedBox(height: 14),
-                    // Capture shutter button row
                     Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 28),
                       child: Row(
