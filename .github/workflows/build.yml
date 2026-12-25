@@ -42,13 +42,35 @@ jobs:
           with open(manifest_path, "r", encoding="utf-8") as f:
               content = f.read()
 
+          # Ensure xmlns:tools is declared on <manifest>
+          if 'xmlns:tools=' not in content:
+              content = re.sub(
+                  r'(<manifest\b)',
+                  r'\1\n    xmlns:tools="http://schemas.android.com/tools"',
+                  content,
+                  count=1,
+              )
+
+          write_perm_tag = (
+              '<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" '
+              'android:maxSdkVersion="29" tools:replace="android:maxSdkVersion" />'
+          )
+
+          # Replace existing WRITE_EXTERNAL_STORAGE if present, otherwise add it
+          if 'android:name="android.permission.WRITE_EXTERNAL_STORAGE"' in content:
+              content = re.sub(
+                  r'<uses-permission\s+[^>]*android:name="android\.permission\.WRITE_EXTERNAL_STORAGE"[^>]*/>',
+                  write_perm_tag,
+                  content,
+              )
+
           entries = [
               ("android.permission.CAMERA",
                '<uses-permission android:name="android.permission.CAMERA" />'),
               ("android.permission.INTERNET",
                '<uses-permission android:name="android.permission.INTERNET" />'),
               ("android.permission.WRITE_EXTERNAL_STORAGE",
-               '<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />'),
+               write_perm_tag),
               ("android.permission.READ_EXTERNAL_STORAGE",
                '<uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />'),
               ("android.permission.READ_MEDIA_IMAGES",
