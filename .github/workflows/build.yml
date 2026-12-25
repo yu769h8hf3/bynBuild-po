@@ -33,7 +33,7 @@ jobs:
           flutter create --platforms=android --org com.snapcam --project-name snap_cam .
           rm -rf test
 
-      - name: Configure Android permissions, SDK, and disable plugin Lint
+      - name: Configure Android permissions, ProGuard, SDK, and disable plugin Lint
         run: |
           python3 - << 'EOF'
           import os, re
@@ -98,7 +98,21 @@ jobs:
           with open(manifest_path, "w", encoding="utf-8") as f:
               f.write(content)
 
-          # 2. Patch android/app/build.gradle(.kts): minSdk = 24 + disable lint
+          # 2. Write ProGuard keep rules for Google ML Kit Face Detection
+          proguard_path = "android/app/proguard-rules.pro"
+          with open(proguard_path, "w", encoding="utf-8") as f:
+              f.write("""-keep class com.google.mlkit.** { *; }
+          -keep class com.google.android.gms.internal.mlkit_vision_face.** { *; }
+          -keep class com.google.android.gms.vision.** { *; }
+          -keepclassmembers class * {
+              @com.google.mlkit.** <methods>;
+          }
+          -dontwarn com.google.mlkit.**
+          -dontwarn com.google.android.gms.**
+          """)
+          print(f"Wrote {proguard_path}")
+
+          # 3. Patch android/app/build.gradle(.kts): minSdk = 24, disable lint, disable R8 shrinking
           for path in ["android/app/build.gradle.kts", "android/app/build.gradle"]:
               if os.path.exists(path):
                   with open(path, "r", encoding="utf-8") as f:
@@ -115,12 +129,33 @@ jobs:
                           lint_block = "\n    lint {\n        checkReleaseBuilds false\n        abortOnError false\n    }\n"
                       g = re.sub(r'(android\s*\{)', r'\1' + lint_block, g, count=1)
 
+                  # Disable R8 minification & shrinking so ML Kit reflection classes are never stripped
+                  if path.endswith(".kts"):
+                      g = re.sub(r'isMinifyEnabled\s*=\s*true', 'isMinifyEnabled = false', g)
+                      g = re.sub(r'isShrinkResources\s*=\s*true', 'isShrinkResources = false', g)
+                      if "isMinifyEnabled" not in g:
+                          g = re.sub(
+                              r'(release\s*\{)',
+                              r'\1\n            isMinifyEnabled = false\n            isShrinkResources = false\n            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")',
+                              g,
+                              count=1,
+                          )
+                  else:
+                      g = re.sub(r'minifyEnabled\s+true', 'minifyEnabled false', g)
+                      g = re.sub(r'shrinkResources\s+true', 'shrinkResources false', g)
+                      if "minifyEnabled" not in g:
+                          g = re.sub(
+                              r'(release\s*\{)',
+                              r'\1\n            minifyEnabled false\n            shrinkResources false\n            proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"',
+                              g,
+                              count=1,
+                          )
+
                   with open(path, "w", encoding="utf-8") as f:
                       f.write(g)
                   print(f"Patched {path}")
 
-          # 3. Patch root android/build.gradle(.kts) to disable lintVital on ALL plugin subprojects
-          #    (prevents :camera_android_camerax:lintVitalAnalyzeRelease fatal lint crash)
+          # 4. Patch root android/build.gradle(.kts) to disable lintVital on ALL plugin subprojects
           kts_root = "android/build.gradle.kts"
           groovy_root = "android/build.gradle"
           if os.path.exists(kts_root):

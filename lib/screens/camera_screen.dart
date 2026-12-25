@@ -245,8 +245,10 @@ class _CameraScreenState extends State<CameraScreen>
       });
     } catch (e) {
       if (mounted && _streamWarning == null) {
+        final msg = e.toString();
+        final shortMsg = msg.length > 60 ? '${msg.substring(0, 60)}...' : msg;
         setState(() {
-          _streamWarning = 'خطأ في تتبع الوجه';
+          _streamWarning = 'خطأ: $shortMsg';
         });
       }
     } finally {
@@ -283,6 +285,30 @@ class _CameraScreenState extends State<CameraScreen>
           nv21.setRange(dstIndex, dstIndex + width, plane.bytes, srcStart);
         }
         dstIndex += width;
+      }
+      return nv21;
+    }
+
+    // 2-plane semi-planar Y + UV
+    if (image.planes.length == 2) {
+      final yPlane = image.planes[0];
+      final uvPlane = image.planes[1];
+      final nv21 = Uint8List(width * height + (width * height ~/ 2));
+      int dst = 0;
+      for (int row = 0; row < height; row++) {
+        final s = row * yPlane.bytesPerRow;
+        if (s + width <= yPlane.bytes.length) {
+          nv21.setRange(dst, dst + width, yPlane.bytes, s);
+        }
+        dst += width;
+      }
+      final uvRows = height ~/ 2;
+      for (int row = 0; row < uvRows; row++) {
+        final s = row * uvPlane.bytesPerRow;
+        if (s + width <= uvPlane.bytes.length) {
+          nv21.setRange(dst, dst + width, uvPlane.bytes, s);
+        }
+        dst += width;
       }
       return nv21;
     }
